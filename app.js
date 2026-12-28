@@ -12,6 +12,23 @@ const CATS = {
   income: ['Salary','Allowance','Business','Gift','Loan','Other']
 };
 const CURS = [...document.querySelectorAll('#cur option')].map(o => o.value);
+
+// ---------------------------------------------------------------- language
+const LANG_KEY = 'moneybook.lang';
+const LANGS = Object.keys(MB_I18N);
+let lang = 'en';
+try { lang = localStorage.getItem(LANG_KEY) || ''; } catch (e) {}
+if (!LANGS.includes(lang)) lang = /^ru\b/i.test(navigator.language || '') ? 'ru' : 'en';   // first visit: follow the phone's language
+const t = (key, ...args) => String(MB_I18N[lang][key] ?? MB_I18N.en[key] ?? key).replace(/\{(\d)\}/g, (_, i) => args[i]);
+const catName = c => MB_I18N[lang].cats[c] || c;
+const locale = () => lang === 'ru' ? 'ru-RU' : 'en';
+function applyLang() {
+  document.documentElement.lang = lang;
+  $('lang').value = lang;
+  document.querySelectorAll('[data-i18n]').forEach(e => { e.textContent = t(e.dataset.i18n); });
+  document.querySelectorAll('[data-i18n-ph]').forEach(e => { e.placeholder = t(e.dataset.i18nPh); });
+  document.querySelectorAll('[data-i18n-aria]').forEach(e => { e.setAttribute('aria-label', t(e.dataset.i18nAria)); });
+}
 const SESSION_KEY = 'moneybook.session', OLD_KEY = 'moneybook.v1', BOOK = uid => 'moneybook.v2.' + uid;
 const ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
 const MAX_CENTS = 1e14;
@@ -67,7 +84,7 @@ async function call(path, { method = 'POST', body, token } = {}) {
       headers: { apikey: SB_KEY, 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
-  } catch (e) { throw new ApiError('offline', 'Can\u2019t reach the server. Check your internet connection and try again.'); }
+  } catch (e) { throw new ApiError('offline', t('offline')); }
   const text = await res.text();
   let j = null; try { j = text ? JSON.parse(text) : null; } catch (e) {}
   if (res.ok) return j;
@@ -75,11 +92,11 @@ async function call(path, { method = 'POST', body, token } = {}) {
   const msg = String(j && (j.msg || j.message || j.error_description) || '');
   const hint = j && j.hint;
   if (res.status === 429 || hint === 'rate_limited' || /rate_limit/.test(code))
-    throw new ApiError('rate', 'Too many attempts right now. Please wait a minute and try again.', code);
+    throw new ApiError('rate', t('rate'), code);
   if (hint === 'not_signed_in' || res.status === 401 || /^(bad_jwt|session_not_found|PGRST30\d)$/.test(code))
-    throw new ApiError('auth', 'Please sign in again.', code);
-  if (res.status >= 500) throw new ApiError('server', 'The server had a problem. Please try again in a moment.', code + ' ' + msg);
-  throw new ApiError('bad', msg || 'The request was refused.', code);
+    throw new ApiError('auth', t('signInAgain'), code);
+  if (res.status >= 500) throw new ApiError('server', t('server'), code + ' ' + msg);
+  throw new ApiError('bad', msg || t('refused'), code);
 }
 
 // Unexpected problems are reported to the database, where the health check sees them and alerts the owner.
@@ -94,7 +111,7 @@ addEventListener('unhandledrejection', e => report('promise: ' + (e.reason && e.
 // ---------------------------------------------------------------- session
 function setSession(s, user) {
   const u = user || s.user;
-  if (!s || !s.access_token || !s.refresh_token || !u || !u.id) throw new ApiError('server', 'The sign-in service sent an incomplete answer.', 'bad_session');
+  if (!s || !s.access_token || !s.refresh_token || !u || !u.id) throw new ApiError('server', t('incomplete'), 'bad_session');
   session = { access_token: s.access_token, refresh_token: s.refresh_token,
     expires_at: Number(s.expires_at) || Math.floor(Date.now() / 1000) + (Number(s.expires_in) || 3600),
     user: { id: u.id, email: u.email || '' } };
@@ -102,17 +119,17 @@ function setSession(s, user) {
 }
 let refreshing = null;
 async function accessToken() {
-  if (!session) throw new ApiError('auth', 'Please sign in again.');
+  if (!session) throw new ApiError('auth', t('signInAgain'));
   if (session.expires_at * 1000 - Date.now() > 60000) return session.access_token;
   if (!refreshing) {
     const mine = session;
     refreshing = call('/auth/v1/token?grant_type=refresh_token', { body: { refresh_token: mine.refresh_token } })
       .then(s => { if (session === mine) setSession(s); })
-      .catch(e => { if (e.kind === 'bad' || e.kind === 'auth') throw new ApiError('auth', 'Please sign in again.', e.code); throw e; })
+      .catch(e => { if (e.kind === 'bad' || e.kind === 'auth') throw new ApiError('auth', t('signInAgain'), e.code); throw e; })
       .finally(() => { refreshing = null; });
   }
   await refreshing;
-  if (!session) throw new ApiError('auth', 'Please sign in again.');
+  if (!session) throw new ApiError('auth', t('signInAgain'));
   return session.access_token;
 }
 async function rpc(name, args = {}) {
@@ -127,7 +144,8 @@ async function rpc(name, args = {}) {
 
 // ---------------------------------------------------------------- sync
 let syncing = false, again = false, timer = null, backoff = 0;
-const status = t => { $('sync').textContent = t; };
+let statusText = () => '';
+const status = (key, ...args) => { statusText = () => key ? t(key, ...args) : ''; $('sync').textContent = statusText(); };
 function schedule(ms = 1500) { if (!session) return; clearTimeout(timer); timer = setTimeout(sync, ms); }
 async function sync() {
   if (!session) return;
@@ -155,19 +173,20 @@ async function sync() {
     if (!current()) return;
     merge(cloud);
     backoff = 0;
-    const bad = book.records.filter(r => r.bad).length;
-    status((bad ? bad + ' record(s) could not be saved online and are kept on this device only. ' : '') + 'Synced at ' + new Date().toLocaleTimeString() + '.');
+    const bad = book.records.filter(r => r.bad).length, at = new Date();
+    statusText = () => (bad ? t('badRecords', bad) : '') + t('syncedAt', at.toLocaleTimeString(locale()));
+    $('sync').textContent = statusText();
   } catch (e) {
     if (!current()) return;
-    if (e.kind === 'auth') return endSession('Please sign in again to keep syncing. Your records are still saved on this device.');
+    if (e.kind === 'auth') return endSession('syncSignIn');
     if (e.kind === 'rate') {
       backoff = Math.min(backoff ? backoff * 2 : 15000, 300000); again = false;
-      status('The server asked us to slow down. Trying again in ' + Math.round(backoff / 1000) + ' seconds. Your changes are saved on this device.');
+      status('slowDown', Math.round(backoff / 1000));
       return schedule(backoff);
     }
-    if (e.kind === 'offline') return status('Offline. Your changes are saved on this device and will sync when you are back online.');
+    if (e.kind === 'offline') return status('offlineSync');
     report('sync ' + e.kind + ': ' + e.code + ' ' + e.message);
-    status('Sync problem: ' + e.message + ' Your changes are saved on this device. Trying again in a minute.');
+    status('syncProblem', e.message);
     again = false; schedule(60000);
   } finally {
     syncing = false;
@@ -208,27 +227,33 @@ function merge(cloud) {
 const unsynced = () => data.records.filter(r => r.d || r.bad).length + data.del.length + (data.curDirty ? 1 : 0);
 
 // ---------------------------------------------------------------- sign in, sign up, email codes
-const PW_RULE = 'Use at least 8 characters with a lowercase letter, a capital letter and a number.';
 const strong = p => p.length >= 8 && p.length <= 72 && /[a-z]/.test(p) && /[A-Z]/.test(p) && /\d/.test(p);
 const MODES = {
-  signin:  { title: 'Sign in', text: () => 'Sign in to see your records on all your devices.', show: ['aEmail', 'aPass', 'aAlt', 'aForgot'], go: 'Sign in' },
-  signup:  { title: 'Create an account', text: () => PW_RULE, show: ['aEmail', 'aPass', 'aBack'], go: 'Create account' },
-  confirm: { title: 'Check your email', text: e => 'We sent a 6-digit code to ' + e + '. Enter it below, or tap the link in the email. If you already have an account, go back and sign in.', show: ['aCode', 'aResend', 'aBack'], go: 'Confirm email' },
-  forgot:  { title: 'Reset your password', text: () => 'Enter your email and we\u2019ll send you a 6-digit code.', show: ['aEmail', 'aBack'], go: 'Send code' },
-  recover: { title: 'Check your email', text: e => 'If ' + e + ' has an account, we sent it a 6-digit code. Enter it and choose a new password. ' + PW_RULE, show: ['aCode', 'aNew', 'aResend', 'aBack'], go: 'Set new password' },
-  newpass: { title: 'Choose a new password', text: () => PW_RULE, show: ['aNew'], go: 'Save password' }
+  signin:  { title: 'signinTitle',  text: () => t('signinText'), show: ['aEmail', 'aPass', 'aAlt', 'aForgot'], go: 'signinGo' },
+  signup:  { title: 'signupTitle',  text: () => t('pwRule'), show: ['aEmail', 'aPass', 'aBack'], go: 'signupGo' },
+  confirm: { title: 'confirmTitle', text: e => t('confirmText', e), show: ['aCode', 'aResend', 'aBack'], go: 'confirmGo' },
+  forgot:  { title: 'forgotTitle',  text: () => t('forgotText'), show: ['aEmail', 'aBack'], go: 'forgotGo' },
+  recover: { title: 'confirmTitle', text: e => t('recoverText', e) + t('pwRule'), show: ['aCode', 'aNew', 'aResend', 'aBack'], go: 'recoverGo' },
+  newpass: { title: 'newpassTitle', text: () => t('pwRule'), show: ['aNew'], go: 'newpassGo' }
 };
 const FIELDS = ['aEmail', 'aPass', 'aCode', 'aNew', 'aAlt', 'aForgot', 'aResend', 'aBack'];
 let mode = 'signin', email = '', busy = false, resendAt = 0;
-function showAuth(m, message) {
+let authMsg = () => '';
+const authFail = (key, ...args) => { authMsg = () => key ? t(key, ...args) : ''; $('aMsg').textContent = authMsg(); };
+function authLabels() {
+  const c = MODES[mode];
+  $('aTitle').textContent = t(c.title);
+  $('aText').textContent = c.text(email);
+  $('aGo').textContent = busy ? t('wait') : t(c.go);
+  $('aMsg').textContent = authMsg();
+}
+function showAuth(m, messageKey) {
   mode = m;
   const c = MODES[m];
-  $('aTitle').textContent = c.title;
-  $('aText').textContent = c.text(email);
   FIELDS.forEach(id => { $(id).hidden = !c.show.includes(id); });
   $('aPass').autocomplete = m === 'signup' ? 'new-password' : 'current-password';
-  $('aGo').textContent = c.go;
-  $('aMsg').textContent = message || '';
+  authMsg = () => messageKey ? t(messageKey) : '';
+  authLabels();
   $('aCode').value = $('aNew').value = '';
   if (m === 'signin' || m === 'signup' || m === 'forgot') $('aEmail').value = email;
   $('app').hidden = true; $('auth').hidden = false; $('cur').hidden = true;
@@ -236,37 +261,27 @@ function showAuth(m, message) {
 function setBusy(on) {
   busy = on;
   ['aGo', ...FIELDS.slice(4)].forEach(id => { $(id).disabled = on; });
-  $('aGo').textContent = on ? 'Please wait\u2026' : MODES[mode].go;
+  $('aGo').textContent = on ? t('wait') : t(MODES[mode].go);
 }
-const AUTH_MESSAGES = {
-  invalid_credentials: 'Wrong email or password.',
-  user_already_exists: 'An account with this email already exists. Sign in instead.',
-  email_exists: 'An account with this email already exists. Sign in instead.',
-  weak_password: 'That password is too weak. ' + PW_RULE,
-  otp_expired: 'That code is wrong or has expired. Check the latest email, or send a new code.',
-  email_address_invalid: 'Enter a valid email address.',
-  validation_failed: 'Check the email address and try again.',
-  same_password: 'Choose a password that is different from your old one.',
-  signup_disabled: 'New accounts are switched off right now.',
-  user_banned: 'This account is blocked.',
-  email_address_not_authorized: 'The app can\u2019t send emails right now. The owner has been alerted. Please try again later.',
-  over_email_send_rate_limit: 'Too many emails are being sent right now. Please try again in a few minutes.'
-};
+// Turns a sign-in error into a function that gives its text in the chosen language.
 function friendly(e) {
   if (e.code === 'email_address_not_authorized' || e.code === 'over_email_send_rate_limit' || e.kind === 'server') report('auth ' + e.code + ': ' + e.message);
-  return AUTH_MESSAGES[e.code] || e.message;
+  const key = 'auth_' + (e.code === 'email_exists' ? 'user_already_exists' : e.code);
+  if (!(key in MB_I18N.en)) return () => e.message;
+  return () => t(key) + (e.code === 'weak_password' ? t('pwRule') : '');
 }
+const authError = e => { authMsg = friendly(e); $('aMsg').textContent = authMsg(); };
 $('aForm').onsubmit = async ev => {
   ev.preventDefault();
   if (busy) return;
   if (mode === 'signin' || mode === 'signup' || mode === 'forgot') email = $('aEmail').value.trim().toLowerCase();
   const pass = $('aPass').value, code = $('aCode').value.replace(/\D/g, ''), np = $('aNew').value;
-  const fail = t => { $('aMsg').textContent = t; };
-  if ((mode === 'signin' || mode === 'signup' || mode === 'forgot') && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail('Enter a valid email address.');
-  if (mode === 'signin' && !pass) return fail('Enter your password.');
-  if (mode === 'signup' && !strong(pass)) return fail(PW_RULE);
-  if ((mode === 'confirm' || mode === 'recover') && !/^\d{6,10}$/.test(code)) return fail('Enter the 6-digit code from the email.');
-  if ((mode === 'recover' || mode === 'newpass') && !strong(np)) return fail(PW_RULE);
+  const fail = authFail;
+  if ((mode === 'signin' || mode === 'signup' || mode === 'forgot') && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail('auth_email_address_invalid');
+  if (mode === 'signin' && !pass) return fail('enterPass');
+  if (mode === 'signup' && !strong(pass)) return fail('pwRule');
+  if ((mode === 'confirm' || mode === 'recover') && !/^\d{6,10}$/.test(code)) return fail('enterCode');
+  if ((mode === 'recover' || mode === 'newpass') && !strong(np)) return fail('pwRule');
   setBusy(true); fail('');
   try {
     if (mode === 'signin') {
@@ -275,7 +290,7 @@ $('aForm').onsubmit = async ev => {
         if (e.code !== 'email_not_confirmed') throw e;
         await call('/auth/v1/resend', { body: { type: 'signup', email } }).catch(() => {});
         resendAt = Date.now() + 60000;
-        showAuth('confirm', 'Confirm your email first. We sent you a new code.');
+        showAuth('confirm', 'confirmFirst');
       }
     } else if (mode === 'signup') {
       const r = await call('/auth/v1/signup', { body: { email, password: pass } });
@@ -290,16 +305,16 @@ $('aForm').onsubmit = async ev => {
       const s = await call('/auth/v1/verify', { body: { type: 'recovery', email, token: code } });
       setSession(s);
       try { await call('/auth/v1/user', { method: 'PUT', body: { password: np }, token: s.access_token }); }
-      catch (e) { showAuth('newpass', friendly(e)); return; }
+      catch (e) { showAuth('newpass'); authError(e); return; }
       await enterApp(s);
-      status('Your password was changed.');
+      status('pwChanged');
     } else if (mode === 'newpass') {
       await call('/auth/v1/user', { method: 'PUT', body: { password: np }, token: await accessToken() });
       await enterApp(null);
-      status('Your password was changed.');
+      status('pwChanged');
     }
   } catch (e) {
-    $('aMsg').textContent = friendly(e);
+    authError(e);
   } finally { setBusy(false); }
 };
 $('aAlt').onclick = () => { email = $('aEmail').value.trim().toLowerCase(); showAuth('signup'); };
@@ -308,14 +323,14 @@ $('aBack').onclick = () => showAuth('signin');
 $('aResend').onclick = async () => {
   if (busy) return;
   const wait = Math.ceil((resendAt - Date.now()) / 1000);
-  if (wait > 0) return void ($('aMsg').textContent = 'You can ask for a new code in ' + wait + ' seconds.');
+  if (wait > 0) return void authFail('resendWait', wait);
   setBusy(true);
   try {
     if (mode === 'confirm') await call('/auth/v1/resend', { body: { type: 'signup', email } });
     else await call('/auth/v1/recover', { body: { email } });
     resendAt = Date.now() + 60000;
-    $('aMsg').textContent = 'We sent a new code. Use the newest email.';
-  } catch (e) { $('aMsg').textContent = friendly(e); }
+    authFail('resent');
+  } catch (e) { authError(e); }
   finally { setBusy(false); }
 };
 
@@ -331,31 +346,31 @@ async function enterApp(s) {
   $('month').value = today().slice(0, 7);
   setType('expense'); reset(); render();
   $('auth').hidden = true; $('app').hidden = false;
-  status('Syncing\u2026');
+  status('syncing');
   sync();
 }
-function endSession(message) {
+function endSession(messageKey) {
   session = null; clearTimeout(timer); data = empty();
   try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
-  showAuth('signin', message);
+  showAuth('signin', messageKey);
 }
 let outArmed = false;
 $('signOut').onclick = () => {
   const n = unsynced();
   if (n && !outArmed) {
     outArmed = true;
-    $('signOut').textContent = 'Tap again to sign out';
-    status(n + ' change(s) have not reached the server yet and will be lost if you sign out now. Connect to the internet and tap Sync now first.');
+    $('signOut').textContent = t('tapSignOut');
+    status('unsyncedWarn', n);
     return;
   }
-  outArmed = false; $('signOut').textContent = 'Sign out';
+  outArmed = false; $('signOut').textContent = t('signOut');
   const s = session;
   if (s) call('/auth/v1/logout', { token: s.access_token }).catch(() => {});
   try { if (s) localStorage.removeItem(BOOK(s.user.id)); } catch (e) {}   // nothing of this account stays on the device
   email = s ? s.user.email : email;
-  endSession('You are signed out.');
+  endSession('signedOut');
 };
-$('syncNow').onclick = () => { backoff = 0; status('Syncing\u2026'); sync(); };
+$('syncNow').onclick = () => { backoff = 0; status('syncing'); sync(); };
 
 // Links in the default Supabase emails come back here with the session in the address.
 async function readLink() {
@@ -363,7 +378,7 @@ async function readLink() {
   const p = new URLSearchParams(location.hash.slice(1));
   if (!p.has('access_token') && !p.has('error')) return false;
   history.replaceState(null, '', location.pathname + location.search);
-  if (p.has('error')) { showAuth('signin', 'That email link is invalid or has expired. Sign in, or ask for a new code.'); return true; }
+  if (p.has('error')) { showAuth('signin', 'badLink'); return true; }
   try {
     const token = p.get('access_token');
     const user = await call('/auth/v1/user', { method: 'GET', token });
@@ -371,27 +386,27 @@ async function readLink() {
     email = session.user.email;
     if (p.get('type') === 'recovery') showAuth('newpass');
     else await enterApp(null);
-  } catch (e) { showAuth('signin', friendly(e)); }
+  } catch (e) { showAuth('signin'); authError(e); }
   return true;
 }
 
 // ---------------------------------------------------------------- the book itself
-const money = c => new Intl.NumberFormat('en', { style: 'currency', currency: data.currency }).format(c / 100);
+const money = c => new Intl.NumberFormat(locale(), { style: 'currency', currency: data.currency }).format(c / 100);
 const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
-const sum = (list, t) => list.reduce((a, r) => a + (r.type === t ? r.cents : 0), 0);
+const sum = (list, kind) => list.reduce((a, r) => a + (r.type === kind ? r.cents : 0), 0);
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
 
-function setType(t, cat) {
-  type = t;
-  document.querySelectorAll('.type').forEach(b => b.classList.toggle('on', b.dataset.t === t));
-  $('cat').replaceChildren(...CATS[t].map(c => new Option(c)));
+function setType(kind, cat) {
+  type = kind;
+  document.querySelectorAll('.type').forEach(b => b.classList.toggle('on', b.dataset.t === kind));
+  $('cat').replaceChildren(...CATS[kind].map(c => new Option(catName(c), c)));
   if (cat) $('cat').value = cat;
 }
 function reset() {
   editing = null;
   $('amount').value = $('note').value = $('msg').textContent = '';
   $('date').value = today();
-  $('formTitle').textContent = 'Add record';
+  $('formTitle').textContent = t('addRecord');
   $('cancel').hidden = true;
 }
 function render() {
@@ -401,29 +416,29 @@ function render() {
   $('sIn').textContent = money(i);
   $('sOut').textContent = money(o);
   $('sBal').textContent = money(i - o);
-  $('sAll').textContent = 'All-time balance: ' + money(sum(data.records, 'income') - sum(data.records, 'expense'));
+  $('sAll').textContent = t('allTime', money(sum(data.records, 'income') - sum(data.records, 'expense')));
 
   const byCat = {};
   inMonth.filter(r => r.type === 'expense').forEach(r => byCat[r.cat] = (byCat[r.cat] || 0) + r.cents);
   const chart = Object.entries(byCat).sort((a, b) => b[1] - a[1]).map(([c, v]) => {
     const box = el('div'), line = el('div', '', 'line'), bar = el('div', '', 'bar'), fill = el('i');
-    line.append(el('span', c), el('span', money(v) + ' \u00b7 ' + Math.round(v / o * 100) + '%'));
+    line.append(el('span', catName(c)), el('span', money(v) + ' \u00b7 ' + Math.round(v / o * 100) + '%'));
     fill.style.width = v / o * 100 + '%';
     bar.append(fill); box.append(line, bar);
     return box;
   });
-  $('chart').replaceChildren(...(chart.length ? chart : [el('small', 'No expenses this month.')]));
+  $('chart').replaceChildren(...(chart.length ? chart : [el('small', t('noExpenses'))]));
 
   const q = $('search').value.trim().toLowerCase();
-  const rows = inMonth.filter(r => (r.cat + ' ' + r.note).toLowerCase().includes(q))
+  const rows = inMonth.filter(r => (r.cat + ' ' + catName(r.cat) + ' ' + r.note).toLowerCase().includes(q))
     .sort((a, b) => b.date.localeCompare(a.date)).map(r => {
     const box = el('div', '', 'tx'), line = el('div', '', 'line'), actions = el('div', '', 'actions');
-    line.append(el('span', r.cat), el('b', (r.type === 'income' ? '+' : '\u2212') + money(r.cents), r.type === 'income' ? 'in' : 'out'));
-    const edit = el('button', 'Edit'), del = el('button', armed === r.id ? 'Tap again to delete' : 'Delete');
+    line.append(el('span', catName(r.cat)), el('b', (r.type === 'income' ? '+' : '\u2212') + money(r.cents), r.type === 'income' ? 'in' : 'out'));
+    const edit = el('button', t('edit')), del = el('button', armed === r.id ? t('delConfirm') : t('del'));
     edit.onclick = () => {
       reset(); editing = r.id; setType(r.type, r.cat);
       $('amount').value = r.cents / 100; $('date').value = r.date; $('note').value = r.note;
-      $('formTitle').textContent = 'Edit record'; $('cancel').hidden = false;
+      $('formTitle').textContent = t('editRecord'); $('cancel').hidden = false;
       $('formTitle').scrollIntoView({ behavior: 'smooth' });
     };
     del.onclick = () => {
@@ -438,17 +453,17 @@ function render() {
     box.append(line, el('small', r.date + (r.note ? ' \u00b7 ' + r.note : '')), actions);
     return box;
   });
-  $('list').replaceChildren(...(rows.length ? rows : [el('small', 'No records to show.')]));
-  if (!stored) $('info').textContent = 'This browser is blocking storage, so changes that have not synced will be lost when you close the page.';
+  $('list').replaceChildren(...(rows.length ? rows : [el('small', t('noRecords'))]));
+  if (!stored) $('info').textContent = t('noStorage');
 }
 $('save').onclick = () => {
   const raw = $('amount').value.replace(/\s/g, '').replace(',', '.');
   const cents = Math.round(Number(raw) * 100);
   if (!/^\d+(\.\d{1,2})?$/.test(raw) || !(cents > 0) || !Number.isSafeInteger(cents) || cents > MAX_CENTS)
-    return $('msg').textContent = 'Enter an amount above zero, for example 2500 or 12.50.';
-  if (!realDate($('date').value)) return $('msg').textContent = 'Choose a date between 1900 and 2200.';
+    return $('msg').textContent = t('badAmount');
+  if (!realDate($('date').value)) return $('msg').textContent = t('badDate');
   const r = { id: editing || Date.now().toString(36) + Math.random().toString(36).slice(2), type, cents, cat: $('cat').value, date: $('date').value, note: $('note').value.trim().slice(0, 120), d: 1 };
-  if (!valid(r)) return $('msg').textContent = 'Check the record and try again.';
+  if (!valid(r)) return $('msg').textContent = t('checkRecord');
   data.records = data.records.filter(x => x.id !== r.id).concat(r);
   data.del = data.del.filter(id => id !== r.id);
   $('month').value = r.date.slice(0, 7);
@@ -465,12 +480,12 @@ function download(filename, text, mime) {
     a.href = URL.createObjectURL(new Blob([text], { type: mime }));
     a.download = filename; document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-  } catch (e) { $('info').textContent = 'The file was not saved.'; }
+  } catch (e) { $('info').textContent = t('notSaved'); }
 }
 $('csv').onclick = () => {
   const cell = v => { v = String(v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
-  const rows = [['Date','Type','Category','Amount','Currency','Note']].concat(
-    [...data.records].sort((a, b) => a.date.localeCompare(b.date)).map(r => [r.date, r.type, r.cat, (r.cents / 100).toFixed(2), data.currency, r.note]));
+  const rows = [t('csvHead').split(',')].concat(
+    [...data.records].sort((a, b) => a.date.localeCompare(b.date)).map(r => [r.date, t(r.type === 'income' ? 'typeIncome' : 'typeExpense'), catName(r.cat), (r.cents / 100).toFixed(2), data.currency, r.note]));
   download('moneybook.csv', '\ufeff' + rows.map(x => x.map(cell).join(',')).join('\r\n'), 'text/csv');
 };
 $('backup').onclick = () => download('moneybook-backup-' + today() + '.json', JSON.stringify({ currency: data.currency, records: data.records.map(clean) }), 'application/json');
@@ -490,8 +505,8 @@ $('restore').onchange = async e => {
     data.del = data.del.filter(id => !ids.has(id));
     data.records = [...all.values()];
     persist(); render(); schedule();
-    $('info').textContent = good.length + ' records restored.';
-  } catch (err) { $('info').textContent = 'That file is not a MoneyBook backup.'; }
+    $('info').textContent = t('restored', good.length);
+  } catch (err) { $('info').textContent = t('notBackup'); }
 };
 document.querySelectorAll('.type').forEach(b => b.onclick = () => setType(b.dataset.t));
 $('cancel').onclick = () => { reset(); render(); };
@@ -499,6 +514,20 @@ $('prev').onclick = () => shift(-1);
 $('next').onclick = () => shift(1);
 $('month').onchange = () => { if (!$('month').value) $('month').value = today().slice(0, 7); render(); };
 $('search').oninput = render;
+$('lang').onchange = () => {
+  lang = LANGS.includes($('lang').value) ? $('lang').value : 'en';
+  try { localStorage.setItem(LANG_KEY, lang); } catch (e) {}
+  applyLang();
+  if (!$('auth').hidden) authLabels();
+  if (session) {
+    setType(type, $('cat').value);
+    $('formTitle').textContent = t(editing ? 'editRecord' : 'addRecord');
+    if (outArmed) $('signOut').textContent = t('tapSignOut');
+    $('sync').textContent = statusText();
+    $('msg').textContent = '';
+    render();
+  }
+};
 $('cur').onchange = () => { data.currency = $('cur').value; data.curDirty = true; persist(); render(); schedule(); };
 
 addEventListener('online', () => schedule(500));
@@ -506,6 +535,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) sche
 setInterval(() => { if (session && !document.hidden && !backoff) sync(); }, 60000);
 
 // ---------------------------------------------------------------- start
+applyLang();
 (async () => {
   if (await readLink()) return;
   try {

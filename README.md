@@ -4,6 +4,14 @@ A simple income and expense tracker that works offline and installs on iPhone, A
 
 Open the app at **https://ngaboja81-oss.github.io/moneybook/**
 
+## Languages
+
+The app is in English and Russian. Pick the language at the top of the screen; the choice is
+remembered on that device. On the first visit the app follows the phone's or computer's language.
+All text lives in `i18n.js`: to add a language, copy the `en` block, translate it and add it to
+the picker in `index.html`. Categories are always saved in English, so records look the same on
+every device whatever language it uses.
+
 ## Accounts
 
 Each person creates an account with their email and a password

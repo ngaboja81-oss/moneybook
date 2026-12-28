@@ -24,7 +24,7 @@ if (!LANGS.includes(lang)) {                                    // first visit: 
 }
 const t = (key, ...args) => String(MB_I18N[lang][key] ?? MB_I18N.en[key] ?? key).replace(/\{(\d)\}/g, (_, i) => args[i]);
 const catName = c => MB_I18N[lang].cats[c] || c;
-const LOCALES = { en: 'en', ru: 'ru-RU', rw: 'rw-RW' };
+const LOCALES = { en: 'en', ru: 'ru-RU', rw: 'rw-RW', fr: 'fr-FR' };
 const locale = () => LOCALES[lang] || 'en';
 function applyLang() {
   document.documentElement.lang = lang;

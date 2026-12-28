@@ -1,0 +1,71 @@
+# Checks MoneyBook every 5 minutes. If anything is wrong it opens an issue labelled
+# "alert" (GitHub emails you about it) and the run fails (GitHub emails you about that too).
+# When everything is fine again it closes the issue.
+# GitHub may start scheduled runs a few minutes late; use "Run workflow" to check right now.
+name: Health check
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: health
+  cancel-in-progress: false
+
+env:
+  SITE: https://ngaboja81-oss.github.io/moneybook/
+  SB_URL: https://kbtbisatrsjqkjqccezp.supabase.co
+  # Public key, the same one the app uses in the browser. It cannot read anyone's data.
+  SB_KEY: sb_publishable_DfqApAp2qmg4bRS6zWzmvQ_cxEisC8Q
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the app, the sign-in service and the database
+        run: |
+          problems=""
+          add() { problems="${problems}- $1"$'\n'; }
+
+          site=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "$SITE") || site="no answer"
+          [ "$site" = "200" ] || add "The app page ($SITE) answered: $site (expected 200)."
+
+          auth=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -H "apikey: $SB_KEY" "$SB_URL/auth/v1/health") || auth="no answer"
+          [ "$auth" = "200" ] || add "The sign-in service answered: $auth (expected 200). Nobody can sign in or sign up."
+
+          body=$(curl -s --max-time 30 -X POST -H "apikey: $SB_KEY" -H 'Content-Type: application/json' -d '{}' "$SB_URL/rest/v1/rpc/health") || body=""
+          ok=$(printf '%s' "$body" | jq -r '.ok // empty' 2>/dev/null || true)
+          errors=$(printf '%s' "$body" | jq -r '.errors_last_10_min // 0' 2>/dev/null || echo 0)
+          if [ "$ok" != "true" ]; then
+            add "The database health check failed. Answer: ${body:-none}. Records cannot be saved or synced."
+          elif [ "$errors" -gt 0 ]; then
+            add "Users' apps reported $errors error(s) in the last 10 minutes. See them in Supabase: SQL editor, run: select * from public.client_errors order by at desc limit 50;"
+          fi
+
+          printf '%s' "$problems" > problems.txt
+          if [ -n "$problems" ]; then printf 'Problems found:\n%s' "$problems"; else echo "All good."; fi
+
+      - name: Open, update or close the alert issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label alert --state open --json number --jq '.[0].number // empty' 2>/dev/null || true)
+          if [ -s problems.txt ]; then
+            { echo "MoneyBook health check found problems at $(date -u '+%Y-%m-%d %H:%M UTC'):"; echo; cat problems.txt; echo; echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"; } > body.md
+            if [ -n "$open" ]; then
+              gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body-file body.md
+            else
+              gh label create alert --repo "$GITHUB_REPOSITORY" --color B60205 --description "Health check found a problem" --force
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "ALERT: MoneyBook is having problems" --label alert --body-file body.md
+            fi
+            exit 1
+          elif [ -n "$open" ]; then
+            gh issue close "$open" --repo "$GITHUB_REPOSITORY" --comment "Back to normal at $(date -u '+%Y-%m-%d %H:%M UTC')."
+          fi

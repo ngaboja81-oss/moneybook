@@ -18,10 +18,14 @@ const LANG_KEY = 'moneybook.lang';
 const LANGS = Object.keys(MB_I18N);
 let lang = 'en';
 try { lang = localStorage.getItem(LANG_KEY) || ''; } catch (e) {}
-if (!LANGS.includes(lang)) lang = /^ru\b/i.test(navigator.language || '') ? 'ru' : 'en';   // first visit: follow the phone's language
+if (!LANGS.includes(lang)) {                                    // first visit: follow the phone's language
+  const phone = String(navigator.language || '').slice(0, 2).toLowerCase();
+  lang = LANGS.includes(phone) ? phone : 'en';
+}
 const t = (key, ...args) => String(MB_I18N[lang][key] ?? MB_I18N.en[key] ?? key).replace(/\{(\d)\}/g, (_, i) => args[i]);
 const catName = c => MB_I18N[lang].cats[c] || c;
-const locale = () => lang === 'ru' ? 'ru-RU' : 'en';
+const LOCALES = { en: 'en', ru: 'ru-RU', rw: 'rw-RW' };
+const locale = () => LOCALES[lang] || 'en';
 function applyLang() {
   document.documentElement.lang = lang;
   $('lang').value = lang;
@@ -174,7 +178,7 @@ async function sync() {
     merge(cloud);
     backoff = 0;
     const bad = book.records.filter(r => r.bad).length, at = new Date();
-    statusText = () => (bad ? t('badRecords', bad) : '') + t('syncedAt', at.toLocaleTimeString(locale()));
+    statusText = () => (bad ? t('badRecords', bad) : '') + t('syncedAt', at.toLocaleTimeString(locale(), lang === 'en' ? {} : { hour12: false }));
     $('sync').textContent = statusText();
   } catch (e) {
     if (!current()) return;

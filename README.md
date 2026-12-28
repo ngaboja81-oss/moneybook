@@ -4,10 +4,38 @@ A simple income and expense tracker that works offline and installs on iPhone, A
 
 Open the app at **https://ngaboja81-oss.github.io/moneybook/**
 
-## Sync between devices
+## Accounts
 
-Records sync through a separate **private** repository (for example `moneybook-data`).
-On each device, open **Sync & backup** in the app, enter the private repository name and a
-fine-grained GitHub access key that only has **Contents: Read and write** on that one repository.
+Each person creates an account with their email and a password
+(at least 8 characters, with a lowercase letter, a capital letter and a number).
+A 6-digit code is emailed to confirm the address, and another one when they forget their password.
+Records sync between all devices signed in to the same account and are also kept on the device,
+so the app works offline.
 
-This repository contains only the app's code, never your records.
+## How it is protected
+
+The server is [Supabase](https://supabase.com) (project `kbtbisatrsjqkjqccezp`). `supabase/schema.sql` sets it up.
+
+* Row level security is on for every table, and the browser cannot touch any table directly.
+  The app can only call four database functions, which take the user from their login token,
+  check every value and enforce rate limits.
+* The only key in the app is Supabase's *publishable* key, which is meant to be public.
+  The secret key stays in Supabase.
+* Amounts, categories and currencies are checked on the server; nothing the browser sends is trusted.
+* There are no roles or admin flags; a user can never choose one.
+* Rate limits: sign-ups, sign-ins and code checks are limited per internet address by Supabase;
+  each user may read 60 times at once (then 1 per second) and change 2,000 records at once (then 20 per second).
+
+## Tests
+
+* `supabase/security-test.sql`: paste into the Supabase SQL editor. Runs 16 checks with two pretend users
+  and undoes everything at the end.
+* `tests/load-test.mjs`: `node tests/load-test.mjs 100` signs up 100 people in the same second, then has everyone
+  save and read records at once and checks nobody sees anyone else's data. Delete the test accounts afterwards
+  (the command is at the top of the file).
+
+## Alerts
+
+`.github/workflows/health.yml` checks the app, the sign-in service and the database every 5 minutes,
+and also whether users' apps reported errors. If anything is wrong it opens an issue labelled **alert**
+(GitHub emails you) and closes it when things are back to normal.

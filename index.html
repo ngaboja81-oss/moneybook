@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://kbtbisatrsjqkjqccezp.supabase.co; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <title>MoneyBook</title>
-<meta name="claude:search" content="MoneyBook is a simple income and expense tracker. Add records, see monthly totals and spending by category, search, export to CSV and back up.">
 <meta name="theme-color" content="#0f766e">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="MoneyBook">
@@ -14,6 +15,7 @@
 :root{--bg:#f4f6f5;--card:#fff;--text:#16211f;--muted:#64736f;--line:#dde4e2;--brand:#0f766e;--in:#15803d;--out:#b91c1c}
 @media(prefers-color-scheme:dark){:root{--bg:#101615;--card:#19211f;--text:#e8efed;--muted:#93a39f;--line:#2b3633;--brand:#14958a;--in:#4ade80;--out:#f87171}}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;font:16px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--text)}
 main{max-width:640px;margin:auto;padding:calc(16px + env(safe-area-inset-top)) 14px calc(32px + env(safe-area-inset-bottom))}
 h1{font-size:22px;margin:0}h2{font-size:16px;margin:0 0 10px}
@@ -21,7 +23,7 @@ header{display:flex;justify-content:space-between;align-items:center;gap:8px;mar
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
 input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;min-width:0;width:100%}
 header select{width:auto}
-button{cursor:pointer}
+button{cursor:pointer}button:disabled{opacity:.6;cursor:default}
 .primary{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
 .on[data-t=income]{background:var(--in);color:var(--card)}
@@ -35,12 +37,36 @@ small{color:var(--muted)}b.big{display:block;font-size:20px}
 .line{display:flex;justify-content:space-between;gap:8px}
 .tx{border-top:1px solid var(--line);padding:10px 0}
 .tx .actions{display:flex;gap:8px;margin-top:6px}.tx button{width:auto;padding:4px 12px;font-size:14px}
-#msg{color:var(--out);min-height:1.2em;font-size:14px}
+.msg{color:var(--out);min-height:1.2em;font-size:14px;margin:4px 0}
+#auth input{margin-bottom:8px}
+.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.links button{width:auto;border:0;background:none;color:var(--brand);padding:4px 0;margin-right:12px}
+#who{overflow-wrap:anywhere}
 </style>
 </head>
 <body>
 <main>
 <header><h1>MoneyBook</h1><select id="cur" aria-label="Currency"><option>RWF</option><option>USD</option><option>EUR</option><option>RUB</option><option>KES</option><option>UGX</option><option>GBP</option></select></header>
+
+<section class="card" id="auth" hidden>
+<h2 id="aTitle">Sign in</h2>
+<p><small id="aText"></small></p>
+<form id="aForm" novalidate>
+<input id="aEmail" type="email" autocomplete="username" placeholder="Email" aria-label="Email" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="254">
+<input id="aPass" type="password" autocomplete="current-password" placeholder="Password" aria-label="Password" maxlength="72">
+<input id="aCode" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code from the email" aria-label="Code from the email" maxlength="10">
+<input id="aNew" type="password" autocomplete="new-password" placeholder="New password" aria-label="New password" maxlength="72">
+<div id="aMsg" class="msg" aria-live="polite"></div>
+<button class="primary" id="aGo" type="submit">Sign in</button>
+</form>
+<div class="links">
+<button id="aAlt" type="button">Create an account</button>
+<button id="aForgot" type="button">Forgot password?</button>
+<button id="aResend" type="button">Send a new code</button>
+<button id="aBack" type="button">Back to sign in</button>
+</div>
+</section>
+
+<div id="app" hidden>
 <div class="month"><button id="prev" aria-label="Previous month">‹</button><input id="month" type="month" aria-label="Month"><button id="next" aria-label="Next month">›</button></div>
 <section class="card stats">
 <div><small>Income</small><b class="big in" id="sIn"></b></div>
@@ -51,27 +77,22 @@ small{color:var(--muted)}b.big{display:block;font-size:20px}
 <h2 id="formTitle">Add record</h2>
 <div class="row"><button data-t="expense" class="type on">Expense</button><button data-t="income" class="type">Income</button></div>
 <div class="row"><input id="amount" inputmode="decimal" placeholder="Amount" aria-label="Amount"><select id="cat" aria-label="Category"></select></div>
-<div class="row"><input id="date" type="date" aria-label="Date"><input id="note" placeholder="Note (optional)" maxlength="120" aria-label="Note"></div>
-<div id="msg" aria-live="polite"></div>
+<div class="row"><input id="date" type="date" min="1900-01-01" max="2200-12-31" aria-label="Date"><input id="note" placeholder="Note (optional)" maxlength="120" aria-label="Note"></div>
+<div id="msg" class="msg" aria-live="polite"></div>
 <button class="primary" id="save">Save</button>
 <button id="cancel" hidden style="margin-top:8px">Cancel editing</button>
 </section>
 <section class="card"><h2>Spending by category</h2><div id="chart"></div></section>
 <section class="card"><h2>Records</h2><input id="search" placeholder="Search note or category" aria-label="Search"><div id="list"></div></section>
-<section class="card"><h2>Sync &amp; backup</h2>
+<section class="card"><h2>Account, sync &amp; backup</h2>
+<p><small>Signed in as <b id="who"></b></small></p>
+<p><small id="sync" aria-live="polite"></small></p>
+<div class="row"><button id="syncNow">Sync now</button><button id="signOut">Sign out</button></div>
 <div class="row"><button id="csv">Export to Excel (CSV)</button><button id="backup">Save backup</button></div>
 <button id="restoreBtn">Restore backup</button><input type="file" id="restore" accept=".json,application/json" hidden>
-<p><small id="sync" aria-live="polite"></small></p>
-<div id="ghBox" hidden>
-<div id="ghForm">
-<input id="ghRepo" placeholder="Private repository, e.g. myname/moneybook-data" aria-label="GitHub repository" autocapitalize="off" autocorrect="off" spellcheck="false" style="margin-bottom:8px">
-<input id="ghToken" type="password" placeholder="GitHub access key" aria-label="GitHub access key" autocomplete="off" style="margin-bottom:8px">
-<button id="ghConnect" class="primary">Connect GitHub sync</button>
-</div>
-<div id="ghOn" hidden><p><small>Syncing with <b id="ghName"></b></small></p><div class="row"><button id="ghNow">Sync now</button><button id="ghOff">Disconnect</button></div></div>
-</div>
-<p><small id="info">Records are kept on this device. Save a backup now and then.</small></p>
+<p><small id="info">Your records are saved on this device and in your account.</small></p>
 </section>
+</div>
 </main>
 <script src="app.js"></script>
 </body>

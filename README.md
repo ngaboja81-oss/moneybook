@@ -16,7 +16,9 @@ every device whatever language it uses.
 
 Each person creates an account with their email and a password
 (at least 8 characters, with a lowercase letter, a capital letter and a number).
-A 6-digit code is emailed to confirm the address, and another one when they forget their password.
+Signing up is instant: there is no confirmation email ("Confirm email" is switched off in Supabase).
+When someone forgets their password, a 6-digit code is emailed to them to set a new one, so the
+real owner of an address can always take back an account someone else opened with it.
 Records sync between all devices signed in to the same account and are also kept on the device,
 so the app works offline.
 
